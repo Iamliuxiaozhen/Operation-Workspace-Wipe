@@ -1,0 +1,313 @@
+diff --git a/.github/workflows/script-checks.yml b/.github/workflows/script-checks.yml
+index 90972b3..63329e5 100644
+--- a/.github/workflows/script-checks.yml
++++ b/.github/workflows/script-checks.yml
+@@ -30,7 +30,9 @@ jobs:
+       - name: Install the tools the workflow checks need
+         run: |
+           sudo apt-get update -qq
+-          sudo apt-get install -y -qq dpkg-dev
++          # apt-utils provides apt-ftparchive, which test-release-metadata.sh
++          # uses to read the generated Release back the way the publish does.
++          sudo apt-get install -y -qq dpkg-dev apt-utils
+           python3 -m pip install --quiet pyyaml
+ 
+       - name: Check shell syntax
+@@ -151,6 +153,14 @@ jobs:
+         # it did not rebuild.
+         run: ./scripts/test-repository-filter.sh
+ 
++      - name: Test the generated Release metadata
++        # The fork inherited the upstream `Origin` and `Label` and published them
++        # for months, so no test failed while `apt policy` named the wrong
++        # source. The fields are also a client-visible contract: apt refuses to
++        # update a repository whose Origin or Label changed without
++        # --allow-releaseinfo-change.
++        run: ./scripts/test-release-metadata.sh
++
+       - name: Test upstream ref pinning
+         # A manifest entry may pin a tag or ask for the newest stable tag. The
+         # resolution runs against a local repository, so no network is needed.
+diff --git a/CONTRIBUTING.md b/CONTRIBUTING.md
+index 9875480..1461dda 100644
+--- a/CONTRIBUTING.md
++++ b/CONTRIBUTING.md
+@@ -214,9 +214,39 @@ ref (empty for the default branch):
+ 
+ The **Script checks** workflow runs that for every `Software.list` entry with its
+ own ref, along with `bash -n` over every script and every workflow `run:` block,
+-the test suites above and `scripts/test-upstream-ref.sh`, and a check that the
+-workflows only reference real `github.*` context fields. A mistake here therefore
+-fails the pull request instead of the next publish.
++the test suites above, `scripts/test-release-metadata.sh` and
++`scripts/test-upstream-ref.sh`, and a check that the workflows only reference real
++`github.*` context fields. A mistake here therefore fails the pull request
++instead of the next publish.
++
++### The repository identity in the Release metadata
++
++`scripts/publish-repo.sh` sets `Origin`, `Label` and `Description` from one place
++(`repo_origin`, `repo_label`, `repo_description`) and publishes them as
++`Origin: KzhenTo` and `Label: kzhento-Software-Source`. These are not cosmetic:
++apt shows them as `o=`/`l=` in `apt policy`, so they are how a user recognizes
++which repository a package came from, and apt compares them with the values
++cached on the previous `apt update`.
++
++They were inherited from the upstream project and stayed `Origin: ZIT Studio`,
++`Label: zhento-Software-Source` after the fork; nobody noticed because the
++signature still verified. Changing them now is a client-visible migration:
++`apt update` fails with
++
++```text
++E: 仓库'... stable Release'将其'Label'值从'zhento-Software-Source'修改到了'kzhento-Software-Source'
++```
++
++(exit code 100) until the user runs `apt update --allow-releaseinfo-change`
++once. `Description` may be reworded freely — apt does not compare it — but keep
++it in step with the label so the published metadata never mixes two names. Before
++renaming `Origin` or `Label` again, plan the release note and update any
++`Pin: release o=`/`l=` rules and unattended-upgrades `Origins-Pattern` entries
++that name the old values.
++
++```bash
++./scripts/test-release-metadata.sh
++```
+ 
+ The publish workflow also takes an optional `repositories` input: a
+ comma-separated list of repository URLs that limits the run to those packages.
+@@ -259,6 +289,9 @@ through the environment rather than being spliced into the script):
+   configured for KzhenTo; changing the published fingerprint
+   `36A6C7EDED83B296BBBC34F874F53477AD7D8AE5` requires discussion first, since
+   clients rely on it.
++- The Release `Origin`/`Label` are equally client-visible. Renaming them is fine
++  only together with a migration note; see
++  [The repository identity in the Release metadata](#the-repository-identity-in-the-release-metadata).
+ - Never include secrets in code, logs, or pull requests. R2 credentials, the GPG
+   private key, and its passphrase belong exclusively in the repository's GitHub
+   Actions secrets.
+diff --git a/README.md b/README.md
+index 7fb1f9f..9b5a712 100644
+--- a/README.md
++++ b/README.md
+@@ -125,6 +125,33 @@ sudo apt update
+ 
+ The repository signing key fingerprint is `36A6C7EDED83B296BBBC34F874F53477AD7D8AE5`.
+ 
++The repository identifies itself as `Origin: KzhenTo` and
++`Label: kzhento-Software-Source`. `apt policy` prints them as
++`release o=KzhenTo,l=kzhento-Software-Source`, which is what tells two apt
++repositories apart in a sources list.
++
++### Updating a repository published under the old name
++
++Early builds of this repository shipped the upstream identity
++(`Origin: ZIT Studio`, `Label: zhento-Software-Source`). apt compares those
++fields against the values it cached on the last `apt update` and refuses to
++update a repository that changed them, even though the signature is valid:
++
++```text
++E: 仓库'https://apt.kzhento.zitzhen.cn stable Release'将其'Label'值从'zhento-Software-Source'修改到了'kzhento-Software-Source'
++```
++
++If `sudo apt update` reports that after the switch, accept the new values once:
++
++```bash
++sudo apt update --allow-releaseinfo-change
++```
++
++Every later `apt update` works normally. Machines that never had the old lists
++(a fresh install, or a container) are unaffected. `Pin: release o=`/`l=` rules
++and unattended-upgrades `Origins-Pattern` entries that spell the old names must
++be updated to the new ones.
++
+ ## Building only selected repositories
+ 
+ The **Publish apt repository to R2** workflow has an optional `repositories`
+@@ -247,6 +274,7 @@ The test suites that the **Script checks** workflow runs on every push:
+ ./scripts/test-build-logs.sh              # log naming, staging and /log/ index
+ ./scripts/test-log-release.sh             # log repository mirror and releases
+ ./scripts/test-repository-filter.sh       # the repositories input and merge
++./scripts/test-release-metadata.sh        # Release Origin/Label/Description
+ ./scripts/test-upstream-ref.sh            # #tag=/#latest-tag/#branch= pins
+ ```
+ 
+diff --git a/scripts/publish-repo.sh b/scripts/publish-repo.sh
+index 9f42047..3851a0b 100755
+--- a/scripts/publish-repo.sh
++++ b/scripts/publish-repo.sh
+@@ -16,6 +16,23 @@ component="main"
+ arch="amd64"
+ dists_dir="$publish_root/dists/$suite"
+ 
++# Identity of the published repository. `apt policy` reports all three as
++# o=<Origin>, l=<Label> and the Description of the source table, so they are how
++# a user tells this repository apart from another one in the sources list, and
++# they must be defined in exactly one place.
++#
++# They are also a contract with every client that already has the repository in
++# its sources: apt caches them next to the downloaded lists and refuses to update
++# a repository whose Origin or Label changed, even though the signature is still
++# valid (exit code 100), until the user runs
++# `apt update --allow-releaseinfo-change` once. Renaming either of them is
++# therefore a migration that needs a release note. Description is never compared
++# by apt and may be reworded freely, but it is derived from the label so the
++# published metadata never mixes two names.
++repo_origin="KzhenTo"
++repo_label="kzhento-Software-Source"
++repo_description="$repo_label packages"
++
+ if [[ ! -d "$artifacts_dir" ]]; then
+   echo "Error: artifacts directory not found: $artifacts_dir" >&2
+   exit 1
+@@ -65,13 +82,13 @@ echo "Generating Release metadata" >&2
+ (
+   cd "$publish_root"
+   apt-ftparchive \
+-    -o "APT::FTPArchive::Release::Origin=ZIT Studio" \
+-    -o "APT::FTPArchive::Release::Label=zhento-Software-Source" \
++    -o "APT::FTPArchive::Release::Origin=$repo_origin" \
++    -o "APT::FTPArchive::Release::Label=$repo_label" \
+     -o "APT::FTPArchive::Release::Suite=$suite" \
+     -o "APT::FTPArchive::Release::Codename=$suite" \
+     -o "APT::FTPArchive::Release::Architectures=$arch" \
+     -o "APT::FTPArchive::Release::Components=$component" \
+-    -o "APT::FTPArchive::Release::Description=zhento-Software-Source packages" \
++    -o "APT::FTPArchive::Release::Description=$repo_description" \
+     release "dists/$suite" > "$tmp_dir/Release"
+ )
+ cp "$tmp_dir/Release" "$dists_dir/Release"
+@@ -96,6 +113,6 @@ gpg --batch --yes --dearmor --output "$publish_root/apt-key.gpg" "$publish_root/
+ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+ echo "Generating browsable directory indexes" >&2
+ "$script_dir/generate-index.sh" "$publish_root" \
+-  "kzhento-Software-Source · Generated $(date -u '+%Y-%m-%d %H:%M UTC')"
++  "$repo_label · Generated $(date -u '+%Y-%m-%d %H:%M UTC')"
+ 
+ echo "Repository staged at $publish_root" >&2
+diff --git a/scripts/test-release-metadata.sh b/scripts/test-release-metadata.sh
+new file mode 100755
+index 0000000..43c1f18
+--- /dev/null
++++ b/scripts/test-release-metadata.sh
+@@ -0,0 +1,121 @@
++#!/usr/bin/env bash
++# Tests for the repository identity in the generated Release metadata.
++#
++# `apt policy` reports the Release fields as `o=<Origin>,l=<Label>`, so they are
++# what a user sees as the source of a package, and apt compares them against the
++# values it cached on the last `apt update`. A stale value inherited from the
++# upstream project is invisible until somebody reads the published InRelease;
++# worse, changing it later breaks every existing client with
++# "E: 仓库 ... 将其'Label'值从...修改到了..." until they run
++# `apt update --allow-releaseinfo-change` once. Both halves are pinned here:
++# the fields carry the KzhenTo identity, and publishing a Release is the only
++# place that decides them.
++set -euo pipefail
++
++repo_root="$(cd -- "$(dirname -- "$0")/.." && pwd -P)"
++cd "$repo_root"
++
++script="scripts/publish-repo.sh"
++
++tmp="$(mktemp -d)"
++trap 'rm -rf "$tmp"' EXIT
++
++fail=0
++check() {
++  local description="$1"
++  shift
++  if "$@"; then
++    echo "ok: $description"
++  else
++    echo "FAIL: $description" >&2
++    fail=1
++  fi
++}
++
++# --- the identity is not the upstream one --------------------------------
++# The fork inherited `Origin: ZIT Studio` and `Label: zhento-Software-Source`
++# from zitzhen/zhento-Software-Source; these strings must not come back, or the
++# published repository keeps advertising another project.
++check "Origin does not use the upstream name" \
++  bash -c '! grep -q "Release::Origin=.*ZIT Studio" "$0"' "$script"
++check "Label does not use the upstream name" \
++  bash -c '! grep -q "Release::Label=zhento-Software-Source" "$0"' "$script"
++check "Description does not use the upstream name" \
++  bash -c '! grep -q "Release::Description=zhento-Software-Source" "$0"' "$script"
++
++# --- the identity is defined once ----------------------------------------
++# Three separate -o strings used to carry the names, so renaming two of them and
++# forgetting the third was possible; the values now live in variables.
++check "Origin comes from a variable" \
++  grep -q 'Release::Origin=\$repo_origin' "$script"
++check "Label comes from a variable" \
++  grep -q 'Release::Label=\$repo_label' "$script"
++check "Description comes from a variable" \
++  grep -q 'Release::Description=\$repo_description' "$script"
++check "the browsable index footer reuses the same label" \
++  grep -q '"\$repo_label · Generated' "$script"
++
++# --- a real Release carries those values --------------------------------
++# Generate the metadata for a throwaway package and read it back the way apt
++# does. The identity assignment and the apt-ftparchive invocation are lifted out
++# of publish-repo.sh verbatim: re-writing the -o list here would keep passing
++# while the script itself regressed. apt-ftparchive comes from apt-utils.
++if ! command -v apt-ftparchive >/dev/null 2>&1; then
++  echo "skip: apt-ftparchive is not installed, the Release assertions need apt-utils" >&2
++  exit "$fail"
++fi
++
++mkdir -p "$tmp/pkgroot/DEBIAN" "$tmp/artifacts"
++printf 'Package: demo\nVersion: 1.0\nArchitecture: amd64\nMaintainer: T <t@example.com>\nDescription: demo\n' \
++  >"$tmp/pkgroot/DEBIAN/control"
++dpkg-deb --build "$tmp/pkgroot" "$tmp/artifacts/demo_1.0_amd64.deb" >/dev/null 2>&1
++
++mkdir -p "$tmp/repo/pool/main/d/demo" "$tmp/repo/dists/stable/main/binary-amd64"
++cp "$tmp/artifacts/demo_1.0_amd64.deb" "$tmp/repo/pool/main/d/demo/"
++(
++  cd "$tmp/repo"
++  dpkg-scanpackages pool/main /dev/null >dists/stable/main/binary-amd64/Packages 2>/dev/null
++  gzip -9c dists/stable/main/binary-amd64/Packages \
++    >dists/stable/main/binary-amd64/Packages.gz
++)
++
++# The variables are only assigned inside the script, so run the metadata block
++# under the same shell rather than re-implementing the apt-ftparchive call.
++awk '/^repo_origin=/,/^repo_description=/' "$script" >"$tmp/identity.sh"
++# shellcheck disable=SC1090
++. "$tmp/identity.sh"
++
++# Everything from `apt-ftparchive \` to the closing `release "dists/$suite"` is
++# copied as-is; only the paths it writes to stay inside the test directory.
++sed -n '/apt-ftparchive \\/,/release "dists\/\$suite"/p' "$script" \
++  >"$tmp/metadata-block.sh"
++
++(
++  cd "$tmp/repo"
++  # The variables the block expects in publish-repo.sh; tmp_dir is where the
++  # script itself would write the Release before copying it into dists/.
++  suite=stable
++  arch=amd64
++  component=main
++  tmp_dir="$tmp"
++  # shellcheck disable=SC1090
++  . "$tmp/metadata-block.sh"
++)
++
++release_field() {
++  sed -n "s/^$1: //p" "$tmp/Release" | head -1
++}
++
++check "the generated Release names KzhenTo as Origin" \
++  test "$(release_field Origin)" = "KzhenTo"
++check "the generated Release names kzhento-Software-Source as Label" \
++  test "$(release_field Label)" = "kzhento-Software-Source"
++check "the generated Description follows the label" \
++  test "$(release_field Description)" = "kzhento-Software-Source packages"
++# The suite, component and architecture the clients pin must survive the change.
++check "the generated Release keeps the stable suite" \
++  test "$(release_field Suite)" = "stable"
++check "the generated Release keeps the main component" \
++  test "$(release_field Components)" = "main"
++
++exit "$fail"
