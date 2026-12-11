@@ -8,3 +8,6 @@ __pycache__/
 
 # Local safety copy of history taken before the filter-repo rewrite
 .backup/
+
+# Local IDE tooling runtime (GitHub Copilot modernization hooks); never publish
+.github/modernize/
