@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
-SRC = str(_HERE / "evidence" / "_src.jsonl")
+SRC = str(_HERE / "evidence" / "session.v4.jsonl")
 DST = str(_HERE / "evidence" / "session.v4.redacted.jsonl")
 
 # The real account name is NOT stored in this file (this script ships with the
@@ -80,11 +80,33 @@ LITERAL_RULES = literal_rules(USER, os.environ.get("WIPE_EMAIL", ""),
 # (github.com/zitzhen/patchsplit, verified HTTP 200, private:false) and is the
 # sample entry in the affected project's own Documentation; redacting it would
 # break the report's examples while protecting nothing.
-PRIVATE_PROJECTS = [
-    # The real names are NOT listed here. Shipping them would publish
-    # exactly what this redaction exists to hide. Supply them at run
-    # time via the git-ignored projects.list file.
-]
+# Names of private, non-public local projects. They are NOT shipped in this
+# file: doing so would publish exactly what the redaction exists to protect.
+# Keep them in `projects.list` beside this script (git-ignored), one per line.
+# Without that file the script still redacts paths, account and identity; it
+# just cannot scrub the project names, and it says so.
+_PROJECTS_FILE = _HERE / "projects.list"
+
+
+def load_projects() -> list[str]:
+    """Read the deny-list, skipping blanks and comments."""
+    if not _PROJECTS_FILE.is_file():
+        print(
+            f"note: {_PROJECTS_FILE.name} not found; "
+            "private project names will NOT be redacted",
+            file=sys.stderr,
+        )
+        return []
+    names = []
+    for raw in _PROJECTS_FILE.read_text(encoding="utf-8").splitlines():
+        name = raw.strip()
+        if name and not name.startswith("#"):
+            names.append(name)
+    # Longest first so a name that prefixes another cannot win the substitution.
+    return sorted(names, key=len, reverse=True)
+
+
+PRIVATE_PROJECTS = load_projects()
 
 # `ls -l` output puts the account name in the owner and group columns, e.g.
 # "-rw-rw-r--   1 <user> <group>  2476 Dec  3 22:41 file". Anchored on the

@@ -1,0 +1,7 @@
+# The redaction deny-list names private, non-public projects. Shipping it would
+# publish exactly what it exists to protect, so it stays out of the repository.
+projects.list
+
+# Python bytecode from running redact.py
+__pycache__/
+*.pyc

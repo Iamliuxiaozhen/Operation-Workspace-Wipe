@@ -319,7 +319,13 @@ diff evidence/original_work.diff evidence/recreated.diff && echo "lossless"
 
 - Paths *inside the prose of this document* are generalised to `/home/<user>/` and `$HOME`.
 - Code and metadata quoted from the affected repository (a Debian/Ubuntu apt source) appear for concreteness; check that project's licence before redistributing its file contents.
-- `redact.py` is included so you can audit or re-apply the transformation.
+- `redact.py` is included so you can audit or re-apply the transformation. It is
+  **identity-free and name-free**: the account name, email and the list of
+  private project names are all supplied at run time
+  (`WIPE_USER=… WIPE_EMAIL=… WIPE_NAME=…` plus a git-ignored `projects.list`),
+  so the script never becomes a list of the things it is meant to hide.
+  Without `projects.list` it still redacts paths and identity, and warns that
+  project names were left alone.
 
 ---
 

@@ -340,7 +340,7 @@ diff evidence/original_work.diff evidence/recreated.diff && echo "lossless"
 
 - **本文正文中**的路径均已泛化为 `/home/<user>/` 与 `$HOME`。
 - 引用自受影响仓库（Debian/Ubuntu apt 源）的代码与元数据仅为具体说明之用；再分发其文件内容前请核对该项目的许可证。
-- 仓库内附 `redact.py`，可用于审计或重新执行脱敏。
+- 仓库内附 `redact.py`，可用于审计或重新执行脱敏。该脚本**本身不含任何身份信息与项目名**：账号、邮箱通过环境变量传入（`WIPE_USER=… WIPE_EMAIL=… WIPE_NAME=…`），私密项目名清单放在被 git 忽略的 `projects.list` 中——**否则这个脱敏脚本自己就会变成它要隐藏内容的清单**。缺少 `projects.list` 时，脚本仍会脱敏路径与身份，并明确提示项目名未被处理。
 
 ---
 
