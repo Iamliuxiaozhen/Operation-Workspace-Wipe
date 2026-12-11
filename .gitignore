@@ -5,3 +5,6 @@ projects.list
 # Python bytecode from running redact.py
 __pycache__/
 *.pyc
+
+# Local safety copy of history taken before the filter-repo rewrite
+.backup/
